@@ -57,4 +57,7 @@ return [
             'total_cents' => 23880,
         ],
     ],
+    'scheduler' => [
+        'enabled' => env('BILLING_SCHEDULER_ENABLED', false),
+    ],
 ];

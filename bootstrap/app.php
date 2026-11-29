@@ -42,16 +42,28 @@ return Application::configure(basePath: dirname(__DIR__))
     ])
     ->withSchedule(function (Schedule $schedule): void {
         // C07/ADR003: sincronizacao automatica e opt-in, nunca habilitada por padrao.
-        if ((bool) config('market_data.scheduler.enabled', false) !== true) {
-            return;
+        if ((bool) config('market_data.scheduler.enabled', false) === true) {
+            $schedule->command('market:sync')
+                ->cron((string) config('market_data.scheduler.cron', '0 6 * * *'))
+                ->withoutOverlapping()
+                ->onFailure(static function (): void {
+                    report(new \RuntimeException('market:sync falhou no agendamento.'));
+                });
         }
 
-        $schedule->command('market:sync')
-            ->cron((string) config('market_data.scheduler.cron', '0 6 * * *'))
-            ->withoutOverlapping()
-            ->onFailure(static function (): void {
-                report(new \RuntimeException('market:sync falhou no agendamento.'));
-            });
+        // Cobranca: lembretes diarios (opt-in via SCHEDULER_BILLING_ENABLED).
+        if ((bool) config('billing.scheduler.enabled', false) === true) {
+            $schedule->command('billing:notify --days=3')
+                ->dailyAt('09:00')
+                ->withoutOverlapping();
+        }
+
+        // Relatorio mensal: 1o dia do mes (opt-in via SCHEDULER_REPORT_ENABLED).
+        if ((bool) config('report.scheduler.enabled', false) === true) {
+            $schedule->command('report:monthly')
+                ->monthlyOn(1, '08:00')
+                ->withoutOverlapping();
+        }
     })
     ->withProviders([
         BillingServiceProvider::class,
