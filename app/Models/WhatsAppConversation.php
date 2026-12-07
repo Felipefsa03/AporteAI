@@ -17,6 +17,7 @@ final class WhatsAppConversation extends Model
     protected $fillable = [
         'id',
         'investor_id',
+        'prospect_id',
         'bot_phone_number_id',
         'state',
         'last_message_at',

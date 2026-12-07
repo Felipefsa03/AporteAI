@@ -19,6 +19,7 @@ final class WhatsAppOutboxMessage extends Model
         'inbox_event_id',
         'conversation_id',
         'investor_id',
+        'prospect_id',
         'idempotency_key',
         'to_number_e164',
         'bot_phone_number_id',

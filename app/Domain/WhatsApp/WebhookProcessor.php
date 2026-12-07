@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\WhatsApp;
 
+use App\Domain\ClientCRM\ProspectRegistry;
 use App\Domain\Conversation\ConversationOrchestrator;
 use App\Models\ActivationRequest;
 use App\Models\AuditEvent;
@@ -24,6 +25,9 @@ final class WebhookProcessor
         private readonly ConversationOrchestrator $orchestrator,
         private readonly WhatsAppOutboundService $outbound,
         private readonly HumanHandoff $handoff,
+        private readonly ProspectRegistry $prospects,
+        private readonly ProspectConversationHandler $prospectBot,
+        private readonly ProspectAiResponder $prospectAi,
     ) {
     }
 
@@ -102,6 +106,12 @@ final class WebhookProcessor
         $from = (string) ($event['from_number_e164'] ?? '');
         $body = (string) ($event['body'] ?? '');
         $investor = $from === '' ? null : $this->investorForPhone($from);
+
+        // Ponte de prospecto: desconhecido que iniciou conversa. Caminho isolado,
+        // não consultivo e atrás de flag; o fluxo de investidor abaixo é inalterado.
+        if ($investor === null && $from !== '' && (bool) config('prospect_bot.enabled', false)) {
+            return $this->ingestProspect($event, $expected, $from, $body, $receivedAt, $queueReply);
+        }
 
         $conversation = WhatsAppConversation::query()->firstOrCreate(
             [
@@ -190,6 +200,111 @@ final class WebhookProcessor
         }
 
         return ['status' => 'stored', 'reply' => $reply];
+    }
+
+    /**
+     * Conversa com o público (prospecto). Não usa o orquestrador consultivo nem o
+     * BillingGate: só catálogo informativo aprovado, sem recomendação (gate C03).
+     * A resposta é enfileirada pela saída dedicada a prospecto, válida apenas dentro
+     * da janela de 24h aberta pelo inbound dele.
+     *
+     * @param array<string, mixed> $event
+     * @return array{status: string, reply?: array<string, mixed>}
+     */
+    private function ingestProspect(
+        array $event,
+        string $botPhoneNumberId,
+        string $from,
+        string $body,
+        DateTimeImmutable $receivedAt,
+        bool $queueReply,
+    ): array {
+        // O bot só conversa com quem já tem número cadastrado e ativo. Desconhecido
+        // (ou quem fez opt-out) não recebe resposta nem é persistido — volta ao legado.
+        $prospect = $this->prospects->findByPhone($from);
+        if ($prospect === null || $prospect->opted_out_at !== null) {
+            return ['status' => 'stored'];
+        }
+
+        $this->prospects->touch($prospect, $receivedAt);
+
+        $conversation = WhatsAppConversation::query()->firstOrCreate(
+            [
+                'bot_phone_number_id' => $botPhoneNumberId,
+                'prospect_id' => $prospect->id,
+            ],
+            [
+                'id' => (string) Str::uuid(),
+                'state' => 'active',
+                'last_message_at' => $receivedAt,
+                'last_inbound_at' => $receivedAt,
+            ],
+        );
+
+        $externalId = (string) ($event['external_id'] ?? '');
+        $occurredAt = $event['occurred_at'] instanceof DateTimeImmutable ? $event['occurred_at'] : $receivedAt;
+        $inserted = WhatsAppMessage::query()->insertOrIgnore([
+            'id' => (string) Str::uuid(),
+            'conversation_id' => $conversation->id,
+            'external_id' => $externalId,
+            'direction' => 'inbound',
+            'type' => $this->messageType($event),
+            'encrypted_content' => 'sha256:'.hash('sha256', $body),
+            'occurred_at' => $occurredAt,
+            'created_at' => $receivedAt,
+            'updated_at' => $receivedAt,
+        ]);
+
+        if (! $inserted) {
+            return ['status' => 'duplicate'];
+        }
+
+        $conversation->forceFill([
+            'state' => 'active',
+            'last_message_at' => $receivedAt,
+            'last_inbound_at' => $receivedAt,
+        ])->save();
+
+        $intent = $this->prospectBot->classify($body);
+
+        if ($intent === 'opt_out') {
+            $this->prospects->optOut($prospect, $receivedAt);
+
+            return ['status' => 'opt_out'];
+        }
+
+        if ($this->prospectBot->funnelAction($intent, (string) $prospect->funnel_status) === 'qualify') {
+            $this->prospects->qualify($prospect, $receivedAt);
+        }
+
+        // Handoff (subscribe/human) é determinístico: encaminha ao número comercial.
+        // Demais intenções podem ser respondidas pelo LLM institucional, com o
+        // roteiro como fallback seguro.
+        $scripted = $this->prospectBot->reply($intent);
+        $text = in_array($intent, ['subscribe', 'human'], true)
+            ? $scripted
+            : $this->prospectAi->reply($body, $scripted);
+        $sent = false;
+
+        if ($queueReply && $text !== '') {
+            $this->outbound->queueProspectText(
+                $prospect,
+                $text,
+                $receivedAt,
+                $conversation,
+                $event['inbox_event_id'] ?? null,
+            );
+            $sent = true;
+        }
+
+        return [
+            'status' => 'prospect',
+            'reply' => [
+                'reply' => $text,
+                'intent' => $intent,
+                'sent' => $sent,
+            ],
+        ];
     }
 
     /** @param array<string, mixed> $event */
