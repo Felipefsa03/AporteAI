@@ -7,6 +7,7 @@ namespace App\Domain\WhatsApp;
 use App\Jobs\SendWhatsAppOutbox;
 use App\Models\ActivationRequest;
 use App\Models\Investor;
+use App\Models\Prospect;
 use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppDeadLetter;
 use App\Models\WhatsAppOutboxMessage;
@@ -41,6 +42,46 @@ final class WhatsAppOutboundService
             $conversation,
             $inboxEventId,
         );
+    }
+
+    /**
+     * Saída para prospecto (público). Não há Investor: o destinatário é o próprio
+     * telefone do prospecto. Só texto institucional, dentro da janela de 24h aberta
+     * pela mensagem inbound do prospecto; sem opt-in proativo (RB-023). O conteúdo é
+     * decidido pelo ProspectConversationHandler, nunca recomendação (gate C03).
+     */
+    public function queueProspectText(
+        Prospect $prospect,
+        string $text,
+        DateTimeImmutable $now,
+        ?WhatsAppConversation $conversation = null,
+        ?string $inboxEventId = null,
+    ): WhatsAppOutboxMessage {
+        $idempotencyKey = 'prospect:'.($inboxEventId ?? (string) Str::uuid());
+        $reason = $this->prospectBlockReason($prospect, 'text', $conversation, $now);
+
+        $attributes = [
+            'id' => (string) Str::uuid(),
+            'inbox_event_id' => $inboxEventId,
+            'conversation_id' => $conversation?->id,
+            'investor_id' => null,
+            'prospect_id' => $prospect->id,
+            'idempotency_key' => $idempotencyKey,
+            'to_number_e164' => $prospect->phone_e164,
+            'bot_phone_number_id' => $this->numbers->botPhoneNumberId(),
+            'type' => 'text',
+            'payload' => json_encode(['text' => $text], JSON_THROW_ON_ERROR),
+            'status' => $reason === null ? 'queued' : 'blocked',
+            'attempts' => 0,
+            'available_at' => $now,
+            'last_error' => $reason,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        WhatsAppOutboxMessage::query()->insertOrIgnore($attributes);
+
+        return WhatsAppOutboxMessage::query()->where('idempotency_key', $idempotencyKey)->firstOrFail();
     }
 
     public function queueImageBytes(
@@ -114,12 +155,20 @@ final class WhatsAppOutboundService
         $investor = $outbox->investor_id === null
             ? null
             : Investor::withTrashed()->find($outbox->investor_id);
+        $prospect = $outbox->prospect_id === null
+            ? null
+            : Prospect::query()->find($outbox->prospect_id);
         $conversation = $outbox->conversation_id === null
             ? null
             : WhatsAppConversation::query()->find($outbox->conversation_id);
-        $reason = $investor === null
-            ? 'recipient_unknown'
-            : $this->blockReason($investor, $outbox->type, is_array($outbox->payload) ? $outbox->payload : [], $conversation, $now);
+
+        if ($investor !== null) {
+            $reason = $this->blockReason($investor, $outbox->type, is_array($outbox->payload) ? $outbox->payload : [], $conversation, $now);
+        } elseif ($prospect !== null) {
+            $reason = $this->prospectBlockReason($prospect, $outbox->type, $conversation, $now);
+        } else {
+            $reason = 'recipient_unknown';
+        }
 
         if ($reason !== null) {
             $outbox->forceFill([
@@ -128,10 +177,6 @@ final class WhatsAppOutboundService
             ])->save();
 
             return $outbox;
-        }
-
-        if ($investor === null) {
-            throw new WhatsAppPermanentException('Destinatario ausente na outbox.', 'recipient_unknown');
         }
 
         $outbox->forceFill([
@@ -143,7 +188,7 @@ final class WhatsAppOutboundService
         $payload = is_array($outbox->payload) ? $outbox->payload : [];
 
         try {
-            $providerMessageId = $this->send($outbox, $investor, $payload);
+            $providerMessageId = $this->send($outbox, $payload);
         } catch (WhatsAppTransientException $exception) {
             $delay = max(1, $exception->retryAfterSeconds ?? 10);
             $outbox->forceFill([
@@ -299,8 +344,37 @@ final class WhatsAppOutboundService
         return null;
     }
 
+    /**
+     * Prospecto não tem opt-in nem billing; só pode receber texto, e só enquanto a
+     * janela de 24h aberta pela mensagem inbound dele estiver viva. Opt-out prevalece.
+     */
+    private function prospectBlockReason(
+        Prospect $prospect,
+        string $type,
+        ?WhatsAppConversation $conversation,
+        DateTimeImmutable $now,
+    ): ?string {
+        if ($prospect->opted_out_at !== null) {
+            return 'opt_out';
+        }
+
+        if ($type !== 'text') {
+            return 'unsupported_type';
+        }
+
+        $hours = max(1, (int) config('whatsapp.delivery.window_hours', 24));
+        $lastInbound = $conversation?->last_inbound_at?->getTimestamp();
+        $windowStart = $now->modify('-'.$hours.' hours')->getTimestamp();
+
+        if ($lastInbound === null || $lastInbound < $windowStart) {
+            return 'window_closed';
+        }
+
+        return null;
+    }
+
     /** @param array<string, mixed> $payload */
-    private function send(WhatsAppOutboxMessage $outbox, Investor $investor, array $payload): string
+    private function send(WhatsAppOutboxMessage $outbox, array $payload): string
     {
         $to = $outbox->to_number_e164;
         $bot = $outbox->bot_phone_number_id;
