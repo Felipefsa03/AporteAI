@@ -28,11 +28,17 @@ final class BcbFocusODataAdapter implements SourceAdapter
             throw new MarketDataException('JSON invalido no OData de Expectativas do BCB.');
         }
 
+        if (isset($document['@odata.nextLink']) || isset($document['odata.nextLink'])) {
+            throw new MarketDataException('Focus paginado: resposta incompleta recusada.');
+        }
         $rows = $document['value'] ?? null;
         if (! is_array($rows) || ! array_is_list($rows)) {
             throw new MarketDataException('OData de Expectativas nao trouxe value[].');
         }
 
+        if (count($rows) >= 5000) {
+            throw new MarketDataException('Focus atingiu limite: completude nao comprovada.');
+        }
         $records = [];
         foreach ($rows as $row) {
             if (! is_array($row) || ($row['Indicador'] ?? null) !== 'Selic') {
@@ -44,8 +50,10 @@ final class BcbFocusODataAdapter implements SourceAdapter
                 throw new MarketDataException('Expectativa Selic sem reuniao identificavel.');
             }
 
+            $baseCalculo = (int) ($row['baseCalculo'] ?? 0);
+
             $records[] = new NormalizedRecord(
-                'FOCUS_SELIC_'.strtoupper($meeting),
+                'FOCUS_SELIC_'.strtoupper($meeting).'_BC'.$baseCalculo,
                 PayloadParsers::date((string) ($row['Data'] ?? ''), 'Y-m-d', $this->timezone),
                 PayloadParsers::decimal($row['Mediana'] ?? null),
             );

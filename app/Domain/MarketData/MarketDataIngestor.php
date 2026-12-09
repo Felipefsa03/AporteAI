@@ -11,6 +11,7 @@ use App\Models\MarketQuote;
 use DateTimeImmutable;
 use DateTimeZone;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 
 /**
  * RB-010/A5: nunca inventa preco. Registros invalidos sao rejeitados e dados vencidos
@@ -37,6 +38,11 @@ final class MarketDataIngestor
      */
     public function ingest(string $sourceKey, array $records, DateTimeImmutable $now): array
     {
+        return DB::transaction(fn (): array => $this->ingestAtomically($sourceKey, $records, $now));
+    }
+
+    private function ingestAtomically(string $sourceKey, array $records, DateTimeImmutable $now): array
+    {
         $source = $this->catalog->get($sourceKey);
         $this->assertSchema($source);
         $stats = ['stored' => 0, 'stale' => 0, 'rejected' => 0];
@@ -59,7 +65,7 @@ final class MarketDataIngestor
             $dataKind = (string) $source['data_kind'];
             $status = $this->freshness->status($asOf, (int) $source['max_age_seconds'], $now);
             $quality = $dataKind === 'indicator'
-                ? self::QUALITY_INDICATOR
+                ? ($status === 'valid' ? self::QUALITY_INDICATOR : self::QUALITY_STALE)
                 : ($status === 'valid' ? self::QUALITY_APPROVED : self::QUALITY_STALE);
 
             $instrument = Instrument::query()->firstOrCreate(
@@ -71,34 +77,42 @@ final class MarketDataIngestor
                 ],
             );
 
-            MarketQuote::query()->updateOrCreate(
+            $quote = MarketQuote::query()->firstOrNew(
                 [
                     'instrument_id' => $instrument->id,
                     'source_id' => $source['id'],
                     'as_of' => $asOfUtc,
                 ],
-                [
-                    'id' => (string) Str::uuid(),
-                    'price' => $record->price,
-                    'quality_status' => $quality,
-                    'captured_at' => $now,
-                    'metadata' => [
-                        'provider' => $source['provider'],
-                        'dataset' => $source['dataset'],
-                        'adapter' => $source['adapter'],
-                        'license' => $source['license'],
-                        'license_evidence' => $source['license_evidence'],
-                        'redistribution_allowed' => (bool) $source['redistribution_allowed'],
-                        'source_key' => $sourceKey,
-                        'data_kind' => $dataKind,
-                        'unit' => $source['unit'],
-                        'timezone' => $source['timezone'],
-                        // timestampTz normaliza o instante para UTC; preservamos a
-                        // data/offset original declarada pela fonte na proveniencia.
-                        'as_of_local' => $asOf->format(DATE_ATOM),
-                    ],
-                ],
             );
+            if (! $quote->exists) {
+                $quote->id = (string) Str::uuid();
+            }
+            if ($quote->exists && bccomp((string) $quote->price, $record->price, 6) !== 0) {
+                $this->audit((string) $source['id'], 'market.quote_corrected', [
+                    'quote_id' => (string) $quote->id,
+                    'previous_price' => (string) $quote->price,
+                    'corrected_price' => $record->price,
+                ]);
+            }
+            $quote->price = $record->price;
+            $quote->quality_status = $quality;
+            $quote->captured_at = $now;
+            $quote->metadata = [
+                'provider' => $source['provider'],
+                'dataset' => $source['dataset'],
+                'adapter' => $source['adapter'],
+                'license' => $source['license'],
+                'license_evidence' => $source['license_evidence'],
+                'redistribution_allowed' => (bool) $source['redistribution_allowed'],
+                'source_key' => $sourceKey,
+                'data_kind' => $dataKind,
+                'unit' => $source['unit'],
+                'timezone' => $source['timezone'],
+                // timestampTz normaliza o instante para UTC; preservamos a
+                // data/offset original declarada pela fonte na proveniencia.
+                'as_of_local' => $asOf->format(DATE_ATOM),
+            ];
+            $quote->save();
 
             $stats[$quality === self::QUALITY_STALE ? 'stale' : 'stored']++;
         }

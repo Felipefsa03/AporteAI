@@ -64,7 +64,7 @@ return [
             'redistribution_allowed' => false,
             'license_evidence' => 'https://dadosabertos.bcb.gov.br/dataset/expectativas-mercado',
             'max_age_seconds' => 604_800,
-            'endpoint' => env('BCB_FOCUS_URL', 'https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/ExpectativasMercadoSelic?$top=50&$format=json'),
+            'endpoint' => env('BCB_FOCUS_URL', 'https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/ExpectativasMercadoSelic?$top=50&$orderby=Data%20desc&$format=json'),
         ],
         'tesouro_prices' => [
             'provider' => 'tesouro',
@@ -100,7 +100,7 @@ return [
             'redistribution_allowed' => false,
             'license_evidence' => 'https://dados.cvm.gov.br/dataset/fi-doc-inf_diario',
             'max_age_seconds' => 172_800,
-            'endpoint' => env('CVM_INF_DIARIO_URL', 'https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_202611.zip'),
+            'endpoint' => env('CVM_INF_DIARIO_URL', 'https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_{YYYYMM}.zip'),
         ],
         'commercial_quotes' => [
             'provider' => 'commercial',

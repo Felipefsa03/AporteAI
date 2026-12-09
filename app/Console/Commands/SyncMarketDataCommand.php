@@ -7,6 +7,7 @@ namespace App\Console\Commands;
 use App\Domain\MarketData\Adapters\AdapterFactory;
 use App\Domain\MarketData\Adapters\PayloadLimits;
 use App\Domain\MarketData\MarketDataException;
+use App\Domain\MarketData\EndpointResolver;
 use App\Domain\MarketData\MarketDataIngestor;
 use App\Domain\MarketData\SourceCatalog;
 use App\Models\AuditEvent;
@@ -21,7 +22,7 @@ final class SyncMarketDataCommand extends Command
 
     protected $description = 'Ingere feeds oficiais com licenca, proveniencia, limites e validade';
 
-    public function handle(SourceCatalog $catalog, MarketDataIngestor $ingestor, AdapterFactory $adapters): int
+    public function handle(SourceCatalog $catalog, MarketDataIngestor $ingestor, AdapterFactory $adapters, EndpointResolver $resolver): int
     {
         $requested = $this->argument('source');
         $keys = is_string($requested) && $requested !== ''
@@ -36,7 +37,7 @@ final class SyncMarketDataCommand extends Command
         }
 
         foreach ($keys as $key) {
-            if (! $this->sync($key, $ingestor, $adapters)) {
+            if (! $this->sync($key, $ingestor, $adapters, $resolver)) {
                 $failures++;
             }
         }
@@ -44,7 +45,7 @@ final class SyncMarketDataCommand extends Command
         return $failures === 0 ? self::SUCCESS : self::FAILURE;
     }
 
-    private function sync(string $key, MarketDataIngestor $ingestor, AdapterFactory $adapters): bool
+    private function sync(string $key, MarketDataIngestor $ingestor, AdapterFactory $adapters, EndpointResolver $resolver, ?array $remainingCandidates = null): bool
     {
         $source = config('market_data.sources.'.$key);
         if (! is_array($source)) {
@@ -54,8 +55,21 @@ final class SyncMarketDataCommand extends Command
             return false;
         }
 
-        $endpoint = $source['endpoint'] ?? null;
-        if (! is_string($endpoint) || $endpoint === '') {
+        if (($source['usage_allowed'] ?? false) !== true) {
+            $this->auditFailure($key, 'license_denied');
+            return false;
+        }
+
+        try {
+            app(SourceCatalog::class)->get($key);
+        } catch (MarketDataException) {
+            $this->auditFailure($key, 'license_denied');
+            return false;
+        }
+
+        $now = now()->toDateTimeImmutable();
+        $candidates = $remainingCandidates ?? $resolver->resolve($key, $source, $now);
+        if ($candidates === []) {
             $this->error($key.': endpoint oficial nao configurado; nenhum dado foi inventado.');
             $this->auditFailure($key, 'endpoint_missing');
 
@@ -66,22 +80,41 @@ final class SyncMarketDataCommand extends Command
         $timeout = max(1, (int) config('market_data.http.timeout_seconds', 30));
         $retries = max(0, (int) config('market_data.http.retries', 2));
 
-        try {
-            $response = Http::timeout($timeout)
-                // throw=false: status HTTP nao e excecao de transporte; classificamos abaixo.
-                ->retry($retries, 100, null, false)
-                ->withOptions(['stream' => true])
-                ->acceptJson()
-                ->get($endpoint);
-        } catch (Throwable) {
-            $this->error($key.': falha de transporte na fonte oficial.');
-            $this->auditFailure($key, 'transport_failed');
+        $response = null;
+        foreach ($candidates as $candidateUrl) {
+            try {
+                $attempt = Http::timeout($timeout)
+                    ->retry($retries, 100, static fn ($exception): bool =>
+                        ! $exception instanceof \Illuminate\Http\Client\RequestException
+                        || $exception->response->status() === 429
+                        || $exception->response->serverError(), false)
+                    ->withOptions(['stream' => true])
+                    ->acceptJson()
+                    ->get($candidateUrl);
+            } catch (Throwable) {
+                $this->error($key.': falha de transporte na fonte oficial.');
+                $this->auditFailure($key, 'transport_failed');
 
-            return false;
+                return false;
+            }
+
+            if ($attempt->status() === 404) {
+                continue;
+            }
+
+            if (! $attempt->successful()) {
+                $this->error($key.': fonte oficial respondeu com status '.$attempt->status().'.');
+                $this->auditFailure($key, 'http_status');
+
+                return false;
+            }
+
+            $response = $attempt;
+            break;
         }
 
-        if (! $response->successful()) {
-            $this->error($key.': fonte oficial respondeu com status '.$response->status().'.');
+        if ($response === null) {
+            $this->error($key.': fonte oficial indisponivel (404) para todas as competencias candidatas.');
             $this->auditFailure($key, 'http_status');
 
             return false;
@@ -114,10 +147,19 @@ final class SyncMarketDataCommand extends Command
             return false;
         }
 
+        if ($key === 'cvm_funds' && count($candidates) > 1) {
+            $freshness = new \App\Domain\MarketData\FreshnessPolicy();
+            $usable = array_filter($records, static fn ($record): bool =>
+                $freshness->status($record->asOf, (int) $source['max_age_seconds'], $now) === 'valid');
+            if ($usable === []) {
+                return $this->sync($key, $ingestor, $adapters, $resolver, array_slice($candidates, 1));
+            }
+        }
+
         try {
-            $stats = $ingestor->ingest($key, $records, now()->toDateTimeImmutable());
-        } catch (MarketDataException $exception) {
-            $this->error($key.': '.$exception->getMessage());
+            $stats = $ingestor->ingest($key, $records, $now);
+        } catch (Throwable) {
+            $this->error($key.': ingestao recusada; transacao revertida.');
             $this->auditFailure($key, 'ingestion_refused');
 
             return false;
@@ -130,6 +172,13 @@ final class SyncMarketDataCommand extends Command
             $stats['stale'],
             $stats['rejected'],
         ));
+
+        // Falso sucesso: nenhuma observacao aproveitada e todas rejeitadas.
+        if ($stats['stored'] === 0) {
+            $this->auditFailure($key, 'no_usable_data');
+
+            return false;
+        }
 
         return true;
     }

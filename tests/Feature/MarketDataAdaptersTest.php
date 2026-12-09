@@ -48,8 +48,8 @@ final class MarketDataAdaptersTest extends TestCase
         $records = $adapter->decode($this->fixture('bcb_focus_odata.json'));
 
         self::assertCount(2, $records);
-        self::assertSame('FOCUS_SELIC_R72028', $records[0]->symbol);
-        self::assertSame('FOCUS_SELIC_R62028', $records[1]->symbol);
+        self::assertSame('FOCUS_SELIC_R72028_BC0', $records[0]->symbol);
+        self::assertSame('FOCUS_SELIC_R62028_BC0', $records[1]->symbol);
         self::assertSame('2026-11-13', $records[0]->asOf->format('Y-m-d'));
         self::assertSame('11.5', $records[0]->price);
     }
@@ -73,10 +73,10 @@ final class MarketDataAdaptersTest extends TestCase
         $csv = $this->fixture('cvm_inf_diario.csv');
         $records = $adapter->decode($this->zip([$csv]));
 
-        self::assertCount(2, $records);
+        self::assertCount(1, $records);
         self::assertSame('00.017.024/0001-53', $records[0]->symbol);
-        self::assertSame('2026-11-03', $records[0]->asOf->format('Y-m-d'));
-        self::assertSame('45.3607553', $records[0]->price);
+        self::assertSame('2026-11-04', $records[0]->asOf->format('Y-m-d'));
+        self::assertSame('45.3795138', $records[0]->price);
 
         $this->expectException(MarketDataException::class);
         $adapter->decode($this->zip([$csv], 'extra.txt'));

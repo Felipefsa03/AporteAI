@@ -24,7 +24,7 @@ final class PayloadParsers
             $parsed = false;
         }
 
-        if ($parsed === false) {
+        if ($parsed === false || $parsed->format($format) !== trim($raw)) {
             throw new MarketDataException('Data invalida no feed oficial: '.$raw);
         }
 
@@ -56,6 +56,12 @@ final class PayloadParsers
      */
     public static function csv(string $payload, string $delimiter = ';'): array
     {
+        return iterator_to_array(self::csvRows($payload, $delimiter), false);
+    }
+
+    /** @return \Generator<int, list<string>> */
+    public static function csvRows(string $payload, string $delimiter = ';'): \Generator
+    {
         $handle = fopen('php://temp', 'r+');
         if ($handle === false) {
             throw new MarketDataException('Nao foi possivel preparar o parser CSV.');
@@ -64,18 +70,17 @@ final class PayloadParsers
         fwrite($handle, preg_replace('/^\xEF\xBB\xBF/', '', $payload) ?? $payload);
         rewind($handle);
 
-        $rows = [];
-        // escape='' explicito: PHP 8.4 mudara o default; explicitar evita deprecacao.
-        while (($row = fgetcsv($handle, 0, $delimiter, '"', '')) !== false) {
-            if ($row === [null] || $row === []) {
-                continue;
+        try {
+            // escape='' explicito: PHP 8.4 mudara o default; explicitar evita deprecacao.
+            while (($row = fgetcsv($handle, 0, $delimiter, '"', '')) !== false) {
+                if ($row === [null] || $row === []) {
+                    continue;
+                }
+
+                yield array_map(static fn ($cell): string => trim((string) $cell), $row);
             }
-
-            $rows[] = array_map(static fn ($cell): string => trim((string) $cell), $row);
+        } finally {
+            fclose($handle);
         }
-
-        fclose($handle);
-
-        return $rows;
     }
 }
