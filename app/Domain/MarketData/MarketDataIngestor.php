@@ -59,7 +59,7 @@ final class MarketDataIngestor
             $dataKind = (string) $source['data_kind'];
             $status = $this->freshness->status($asOf, (int) $source['max_age_seconds'], $now);
             $quality = $dataKind === 'indicator'
-                ? self::QUALITY_INDICATOR
+                ? ($status === 'valid' ? self::QUALITY_INDICATOR : self::QUALITY_STALE)
                 : ($status === 'valid' ? self::QUALITY_APPROVED : self::QUALITY_STALE);
 
             $instrument = Instrument::query()->firstOrCreate(
@@ -71,18 +71,20 @@ final class MarketDataIngestor
                 ],
             );
 
-            MarketQuote::query()->updateOrCreate(
+            $quote = MarketQuote::query()->firstOrNew(
                 [
                     'instrument_id' => $instrument->id,
                     'source_id' => $source['id'],
                     'as_of' => $asOfUtc,
                 ],
-                [
-                    'id' => (string) Str::uuid(),
-                    'price' => $record->price,
-                    'quality_status' => $quality,
-                    'captured_at' => $now,
-                    'metadata' => [
+            );
+            if (! $quote->exists) {
+                $quote->id = (string) Str::uuid();
+            }
+            $quote->price = $record->price;
+            $quote->quality_status = $quality;
+            $quote->captured_at = $now;
+            $quote->metadata = [
                         'provider' => $source['provider'],
                         'dataset' => $source['dataset'],
                         'adapter' => $source['adapter'],
@@ -96,9 +98,8 @@ final class MarketDataIngestor
                         // timestampTz normaliza o instante para UTC; preservamos a
                         // data/offset original declarada pela fonte na proveniencia.
                         'as_of_local' => $asOf->format(DATE_ATOM),
-                    ],
-                ],
-            );
+                    ];
+            $quote->save();
 
             $stats[$quality === self::QUALITY_STALE ? 'stale' : 'stored']++;
         }

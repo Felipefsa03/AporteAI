@@ -35,6 +35,22 @@ final class TesouroCsvAdapter implements SourceAdapter
             }
         }
 
+        // Homologacao de precos recentes: a fonte entrega historico completo.
+        // Mantemos apenas a data-base mais recente presente no arquivo, evitando
+        // importar todo o historico e respeitando o limite de registros.
+        $latestDate = null;
+        foreach ($rows as $row) {
+            if (count($row) !== count($header)) {
+                throw new MarketDataException('Linha do CSV do Tesouro com colunas inconsistentes.');
+            }
+            /** @var array<string, string> $item */
+            $item = array_combine($header, $row);
+            $candidate = PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone);
+            if ($latestDate === null || $candidate > $latestDate) {
+                $latestDate = $candidate;
+            }
+        }
+
         $records = [];
         foreach ($rows as $row) {
             if (count($row) !== count($header)) {
@@ -43,9 +59,14 @@ final class TesouroCsvAdapter implements SourceAdapter
 
             /** @var array<string, string> $item */
             $item = array_combine($header, $row);
+            $asOf = PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone);
+            if ($latestDate !== null && $asOf < $latestDate) {
+                continue;
+            }
+
             $records[] = new NormalizedRecord(
                 $item['Tipo Titulo'].' '.$item['Data Vencimento'],
-                PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone),
+                $asOf,
                 PayloadParsers::decimal($item['PU Venda Manha']),
             );
 

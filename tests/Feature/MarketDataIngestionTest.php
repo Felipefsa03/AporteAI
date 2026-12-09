@@ -61,7 +61,7 @@ final class MarketDataIngestionTest extends TestCase
         $cvm = $this->ingestPayload('cvm_funds', $this->zipFixture('cvm_inf_diario.csv'), new DateTimeImmutable('2026-11-04T23:00:00+00:00'));
 
         self::assertSame(['stored' => 2, 'stale' => 0, 'rejected' => 0], $tesouro);
-        self::assertSame(['stored' => 2, 'stale' => 0, 'rejected' => 0], $cvm);
+        self::assertSame(['stored' => 1, 'stale' => 0, 'rejected' => 0], $cvm);
 
         $tesouroInstrument = Instrument::query()->where('symbol', 'Tesouro Selic 01/03/2031')->firstOrFail();
         $tesouroQuote = MarketQuote::query()->where('instrument_id', $tesouroInstrument->id)->firstOrFail();
@@ -76,7 +76,7 @@ final class MarketDataIngestionTest extends TestCase
         $cvmQuote = MarketQuote::query()->where('instrument_id', $cvmInstrument->id)->firstOrFail();
         self::assertSame('approved', $cvmQuote->quality_status);
         self::assertSame('fund', $cvmInstrument->instrument_type);
-        self::assertSame('45.360755', $cvmQuote->price);
+        self::assertSame('45.379514', $cvmQuote->price);
         self::assertSame('inf-diario-fi', $cvmQuote->metadata['dataset']);
         self::assertFalse($cvmQuote->metadata['redistribution_allowed']);
     }

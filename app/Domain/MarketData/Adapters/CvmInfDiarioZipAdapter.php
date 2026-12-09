@@ -119,6 +119,24 @@ final class CvmInfDiarioZipAdapter implements SourceAdapter
             }
         }
 
+        // Homologacao de cotas recentes: o arquivo mensal contem todo o mes.
+        // Mantemos apenas a cota mais recente de cada fundo/subclasse, evitando
+        // duplicar historico e respeitando o limite de registros.
+        $latestByFund = [];
+        foreach ($rows as $row) {
+            if (count($row) !== count($header)) {
+                throw new MarketDataException('Linha do CSV da CVM com colunas inconsistentes.');
+            }
+            /** @var array<string, string> $item */
+            $item = array_combine($header, $row);
+            $subclass = $item['ID_SUBCLASSE'] ?? '';
+            $key = $item['CNPJ_FUNDO_CLASSE'].($subclass === '' ? '' : '-'.$subclass);
+            $candidate = PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone);
+            if (! isset($latestByFund[$key]) || $candidate > $latestByFund[$key]) {
+                $latestByFund[$key] = $candidate;
+            }
+        }
+
         $records = [];
         foreach ($rows as $row) {
             if (count($row) !== count($header)) {
@@ -128,11 +146,21 @@ final class CvmInfDiarioZipAdapter implements SourceAdapter
             /** @var array<string, string> $item */
             $item = array_combine($header, $row);
             $subclass = $item['ID_SUBCLASSE'] ?? '';
+            $key = $item['CNPJ_FUNDO_CLASSE'].($subclass === '' ? '' : '-'.$subclass);
+            $asOf = PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone);
+            if (isset($latestByFund[$key]) && $asOf < $latestByFund[$key]) {
+                continue;
+            }
+
             $records[] = new NormalizedRecord(
-                $item['CNPJ_FUNDO_CLASSE'].($subclass === '' ? '' : '-'.$subclass),
-                PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone),
+                $key,
+                $asOf,
                 PayloadParsers::decimal($item['VL_QUOTA']),
             );
+
+            if (count($records) > $this->limits->maxRecords) {
+                throw new MarketDataException('ZIP da CVM excede o numero maximo de registros.');
+            }
         }
 
         return $records;

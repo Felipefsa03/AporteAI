@@ -44,8 +44,10 @@ final class BcbFocusODataAdapter implements SourceAdapter
                 throw new MarketDataException('Expectativa Selic sem reuniao identificavel.');
             }
 
+            $baseCalculo = (int) ($row['baseCalculo'] ?? 0);
+
             $records[] = new NormalizedRecord(
-                'FOCUS_SELIC_'.strtoupper($meeting),
+                'FOCUS_SELIC_'.strtoupper($meeting).'_BC'.$baseCalculo,
                 PayloadParsers::date((string) ($row['Data'] ?? ''), 'Y-m-d', $this->timezone),
                 PayloadParsers::decimal($row['Mediana'] ?? null),
             );

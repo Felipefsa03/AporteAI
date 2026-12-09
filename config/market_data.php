@@ -64,7 +64,7 @@ return [
             'redistribution_allowed' => false,
             'license_evidence' => 'https://dadosabertos.bcb.gov.br/dataset/expectativas-mercado',
             'max_age_seconds' => 604_800,
-            'endpoint' => env('BCB_FOCUS_URL', 'https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/ExpectativasMercadoSelic?$top=50&$format=json'),
+            'endpoint' => env('BCB_FOCUS_URL', 'https://olinda.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/ExpectativasMercadoSelic?$top=50&$orderby=Data%20desc&$format=json'),
         ],
         'tesouro_prices' => [
             'provider' => 'tesouro',
