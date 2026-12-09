@@ -38,6 +38,10 @@ final class SourceCatalog
             ],
         );
 
+        if (! $source->usage_allowed) {
+            throw new MarketDataException('Fonte com autorizacao revogada: '.$key);
+        }
+
         return $config + ['id' => $source->id];
     }
 

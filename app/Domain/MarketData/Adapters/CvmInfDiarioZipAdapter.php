@@ -48,6 +48,7 @@ final class CvmInfDiarioZipAdapter implements SourceAdapter
             }
 
             $records = [];
+            $totalBytes = 0;
             for ($index = 0; $index < $zip->numFiles; $index++) {
                 $stat = $zip->statIndex($index);
                 if (! is_array($stat)) {
@@ -67,6 +68,11 @@ final class CvmInfDiarioZipAdapter implements SourceAdapter
                     throw new MarketDataException('Entrada do ZIP da CVM excede limites de tamanho/compressao.');
                 }
 
+                $totalBytes += $uncompressed;
+                if ($totalBytes > $this->limits->maxUncompressedBytes) {
+                    throw new MarketDataException('ZIP excede limite agregado descompactado.');
+                }
+
                 $stream = $zip->getStream($name);
                 if ($stream === false) {
                     throw new MarketDataException('Nao foi possivel ler a entrada do ZIP da CVM.');
@@ -76,7 +82,8 @@ final class CvmInfDiarioZipAdapter implements SourceAdapter
                 while (! feof($stream)) {
                     $chunk = fread($stream, 8192);
                     if ($chunk === false) {
-                        break;
+                        fclose($stream);
+                        throw new MarketDataException('Falha de leitura do ZIP.');
                     }
                     if (strlen($buffer) + strlen($chunk) > $this->limits->maxUncompressedBytes) {
                         fclose($stream);
@@ -107,62 +114,46 @@ final class CvmInfDiarioZipAdapter implements SourceAdapter
     /** @return list<NormalizedRecord> */
     private function parseCsv(string $payload): array
     {
-        $rows = PayloadParsers::csv($payload);
-        if ($rows === []) {
-            throw new MarketDataException('CSV interno da CVM vazio.');
+        if (strlen($payload) > $this->limits->maxUncompressedBytes) {
+            throw new MarketDataException('CSV excede limite de bytes.');
         }
-
-        $header = array_shift($rows);
-        foreach (self::REQUIRED_COLUMNS as $column) {
-            if (! in_array($column, $header, true)) {
-                throw new MarketDataException('CSV da CVM sem a coluna oficial: '.$column);
-            }
-        }
-
-        // Homologacao de cotas recentes: o arquivo mensal contem todo o mes.
-        // Mantemos apenas a cota mais recente de cada fundo/subclasse, evitando
-        // duplicar historico e respeitando o limite de registros.
-        $latestByFund = [];
-        foreach ($rows as $row) {
-            if (count($row) !== count($header)) {
-                throw new MarketDataException('Linha do CSV da CVM com colunas inconsistentes.');
-            }
-            /** @var array<string, string> $item */
-            $item = array_combine($header, $row);
-            $subclass = $item['ID_SUBCLASSE'] ?? '';
-            $key = $item['CNPJ_FUNDO_CLASSE'].($subclass === '' ? '' : '-'.$subclass);
-            $candidate = PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone);
-            if (! isset($latestByFund[$key]) || $candidate > $latestByFund[$key]) {
-                $latestByFund[$key] = $candidate;
-            }
-        }
-
-        $records = [];
-        foreach ($rows as $row) {
-            if (count($row) !== count($header)) {
-                throw new MarketDataException('Linha do CSV da CVM com colunas inconsistentes.');
-            }
-
-            /** @var array<string, string> $item */
-            $item = array_combine($header, $row);
-            $subclass = $item['ID_SUBCLASSE'] ?? '';
-            $key = $item['CNPJ_FUNDO_CLASSE'].($subclass === '' ? '' : '-'.$subclass);
-            $asOf = PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone);
-            if (isset($latestByFund[$key]) && $asOf < $latestByFund[$key]) {
+        $header = null;
+        $latest = [];
+        $scanned = 0;
+        $reference = now()->toDateTimeImmutable();
+        foreach (PayloadParsers::csvRows($payload) as $row) {
+            if ($header === null) {
+                $header = $row;
+                foreach (self::REQUIRED_COLUMNS as $column) {
+                    if (! in_array($column, $header, true)) {
+                        throw new MarketDataException('CSV sem coluna oficial: '.$column);
+                    }
+                }
                 continue;
             }
-
-            $records[] = new NormalizedRecord(
-                $key,
-                $asOf,
-                PayloadParsers::decimal($item['VL_QUOTA']),
-            );
-
-            if (count($records) > $this->limits->maxRecords) {
-                throw new MarketDataException('ZIP da CVM excede o numero maximo de registros.');
+            if (++$scanned > 500_000) {
+                throw new MarketDataException('CSV excede limite de linhas examinadas.');
+            }
+            if (count($row) !== count($header)) {
+                throw new MarketDataException('CSV com colunas inconsistentes.');
+            }
+            $item = array_combine($header, $row);
+            $key =  $item['CNPJ_FUNDO_CLASSE'].(($item['ID_SUBCLASSE'] ?? '') === '' ? '' : '-'.$item['ID_SUBCLASSE']);
+            $asOf = PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone);
+            // Uma linha futura nao pode esconder a observacao atual do mesmo ativo.
+            $previous = $latest[$key] ?? null;
+            if ($previous === null
+                || ($previous->asOf > $reference && $asOf <= $reference)
+                || (($previous->asOf > $reference) === ($asOf > $reference) && $asOf >= $previous->asOf)) {
+                $latest[$key] = new NormalizedRecord($key, $asOf, PayloadParsers::decimal($item['VL_QUOTA']));
+            }
+            if (count($latest) > $this->limits->maxRecords) {
+                throw new MarketDataException('CSV excede numero maximo de registros.');
             }
         }
-
-        return $records;
+        if ($latest === []) {
+            throw new MarketDataException('CSV sem registros.');
+        }
+        return array_values($latest);
     }
 }

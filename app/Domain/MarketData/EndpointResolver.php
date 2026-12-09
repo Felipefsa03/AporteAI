@@ -19,8 +19,23 @@ final class EndpointResolver
             return [$this->bcbSelicUrl($now)];
         }
 
+        if ($sourceKey === 'bcb_focus') {
+            $endpoint = $source['endpoint'] ?? '';
+            if (! is_string($endpoint) || $endpoint === '') {
+                return [];
+            }
+            $parts = explode('?', $endpoint, 2);
+            parse_str($parts[1] ?? '', $query);
+            $local = $now->setTimezone(new DateTimeZone('America/Sao_Paulo'));
+            $query['$filter'] = "Data ge '".$local->modify('-7 days')->format('Y-m-d')."' and Data le '".$local->format('Y-m-d')."'";
+            $query['$orderby'] = 'Data desc,Reuniao asc,baseCalculo asc';
+            $query['$top'] = 5000;
+            $query['$format'] = 'json';
+            return [$parts[0].'?'.http_build_query($query, '', '&', PHP_QUERY_RFC3986)];
+        }
+
         if ($sourceKey === 'cvm_funds') {
-            return $this->cvmCandidates($now);
+            return $this->cvmCandidates($now, $source['endpoint'] ?? 'https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_{YYYYMM}.zip');
         }
 
         $endpoint = $source['endpoint'] ?? null;
@@ -44,8 +59,14 @@ final class EndpointResolver
     }
 
     /** @return list<string> */
-    private function cvmCandidates(DateTimeImmutable $now): array
+    private function cvmCandidates(DateTimeImmutable $now, string $template): array
     {
+        if ($template === '') {
+            return [];
+        }
+        if (! str_contains($template, '{YYYYMM}')) {
+            return [$template];
+        }
         $local = $now->setTimezone(new DateTimeZone('America/Sao_Paulo'));
         $months = [];
         for ($i = 0; $i < 2; $i++) {
@@ -56,7 +77,7 @@ final class EndpointResolver
 
         $urls = [];
         foreach ($months as $month) {
-            $urls[] = 'https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_'.$month.'.zip';
+            $urls[] = str_replace('{YYYYMM}', $month, $template);
         }
 
         return $urls;

@@ -256,6 +256,90 @@ final class MarketDataIngestionTest extends TestCase
         return app(MarketDataIngestor::class)->ingest($source, $records, $now);
     }
 
+    public function testHistoricalSgsFutureObservationFailsWithoutWriting(): void
+    {
+        $this->travelTo(new DateTimeImmutable('2026-12-08T15:00:00-03:00'));
+        Http::preventStrayRequests();
+        Http::fake(['*' => Http::response([['data' => '09/12/2026', 'valor' => '13.75']])]);
+        $this->artisan('market:sync', ['source' => 'bcb_selic'])->assertFailed();
+        self::assertSame(0, MarketQuote::count());
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'dataFinal=08%2F12%2F2026'));
+    }
+
+    public function testStaleOnlySyncFailsAndLicenseDenialMakesNoRequest(): void
+    {
+        $this->travelTo(new DateTimeImmutable('2026-12-08T15:00:00-03:00'));
+        Http::fake(['*' => Http::response([['data' => '01/11/2026', 'valor' => '13.75']])]);
+        $this->artisan('market:sync', ['source' => 'bcb_selic'])->assertFailed();
+        self::assertSame('stale', MarketQuote::firstOrFail()->quality_status);
+        Http::fake();
+        config()->set('market_data.sources.bcb_selic.usage_allowed', false);
+        $this->artisan('market:sync', ['source' => 'bcb_selic'])->assertFailed();
+        Http::assertNothingSent();
+    }
+
+    public function testCvmFallsBackToPreviousMonthOn404(): void
+    {
+        $this->travelTo(new DateTimeImmutable('2026-12-01T10:00:00-03:00'));
+        $csv = str_replace(['2026-11-03', '2026-11-04'], ['2026-11-29', '2026-11-30'], $this->fixture('cvm_inf_diario.csv'));
+        $path = tempnam(sys_get_temp_dir(), 'cvm-test-');
+        $zip = new ZipArchive();
+        $zip->open($path, ZipArchive::OVERWRITE);
+        $zip->addFromString('funds.csv', $csv);
+        $zip->close();
+        $payload = file_get_contents($path);
+        unlink($path);
+        Http::preventStrayRequests();
+        Http::fake([
+            '*202612.zip' => Http::response('', 404),
+            '*202611.zip' => Http::response($payload),
+        ]);
+        $this->artisan('market:sync', ['source' => 'cvm_funds'])->assertSuccessful();
+        self::assertSame(1, MarketQuote::count());
+        Http::assertSentCount(2);
+    }
+
+    public function testCvmStaleCurrentMonthFallsBackButNeverReportsStaleDataHealthy(): void
+    {
+        $this->travelTo(new DateTimeImmutable('2026-12-01T10:00:00-03:00'));
+        $payload = $this->zipFixture('cvm_inf_diario.csv');
+        Http::fake(fn () => Http::response($payload));
+        $this->artisan('market:sync', ['source' => 'cvm_funds'])->assertFailed();
+        Http::assertSentCount(2);
+        self::assertSame('stale', MarketQuote::firstOrFail()->quality_status);
+    }
+
+    public function testRepeatedIngestionPreservesPrimaryKey(): void
+    {
+        $this->ingestFixture('bcb_selic', 'bcb_sgs_selic.json', $this->now());
+        $id = MarketQuote::firstOrFail()->id;
+        $this->ingestFixture('bcb_selic', 'bcb_sgs_selic.json', $this->now());
+        self::assertSame(1, MarketQuote::count());
+        self::assertSame($id, MarketQuote::firstOrFail()->id);
+    }
+
+    public function testPersistenceFailureRollsBackEarlierRecords(): void
+    {
+        $dispatcher = MarketQuote::getEventDispatcher();
+        MarketQuote::setEventDispatcher(clone $dispatcher);
+        $writes = 0;
+        MarketQuote::creating(function () use (&$writes): void {
+            if (++$writes === 2) {
+                throw new \RuntimeException('injected storage failure');
+            }
+        });
+        try {
+            $this->ingestFixture('tesouro_prices', 'tesouro_precos_taxas.csv', $this->now());
+            self::fail('Expected storage failure');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('injected storage failure', $exception->getMessage());
+        } finally {
+            MarketQuote::setEventDispatcher($dispatcher);
+        }
+        self::assertSame(0, MarketQuote::count());
+        self::assertSame(0, Instrument::count());
+    }
+
     private function now(): DateTimeImmutable
     {
         return new DateTimeImmutable(self::NOW);

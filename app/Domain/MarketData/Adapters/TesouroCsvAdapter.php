@@ -23,62 +23,46 @@ final class TesouroCsvAdapter implements SourceAdapter
 
     public function decode(string $payload): array
     {
-        $rows = PayloadParsers::csv($payload);
-        if ($rows === []) {
-            throw new MarketDataException('CSV do Tesouro Transparente vazio.');
+        if (strlen($payload) > $this->limits->maxBytes) {
+            throw new MarketDataException('CSV excede limite de bytes.');
         }
-
-        $header = array_shift($rows);
-        foreach (self::REQUIRED_COLUMNS as $column) {
-            if (! in_array($column, $header, true)) {
-                throw new MarketDataException('CSV do Tesouro sem a coluna oficial: '.$column);
-            }
-        }
-
-        // Homologacao de precos recentes: a fonte entrega historico completo.
-        // Mantemos apenas a data-base mais recente presente no arquivo, evitando
-        // importar todo o historico e respeitando o limite de registros.
-        $latestDate = null;
-        foreach ($rows as $row) {
-            if (count($row) !== count($header)) {
-                throw new MarketDataException('Linha do CSV do Tesouro com colunas inconsistentes.');
-            }
-            /** @var array<string, string> $item */
-            $item = array_combine($header, $row);
-            $candidate = PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone);
-            if ($latestDate === null || $candidate > $latestDate) {
-                $latestDate = $candidate;
-            }
-        }
-
-        $records = [];
-        foreach ($rows as $row) {
-            if (count($row) !== count($header)) {
-                throw new MarketDataException('Linha do CSV do Tesouro com colunas inconsistentes.');
-            }
-
-            /** @var array<string, string> $item */
-            $item = array_combine($header, $row);
-            $asOf = PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone);
-            if ($latestDate !== null && $asOf < $latestDate) {
+        $header = null;
+        $latest = [];
+        $scanned = 0;
+        $reference = now()->toDateTimeImmutable();
+        foreach (PayloadParsers::csvRows($payload) as $row) {
+            if ($header === null) {
+                $header = $row;
+                foreach (self::REQUIRED_COLUMNS as $column) {
+                    if (! in_array($column, $header, true)) {
+                        throw new MarketDataException('CSV sem coluna oficial: '.$column);
+                    }
+                }
                 continue;
             }
-
-            $records[] = new NormalizedRecord(
-                $item['Tipo Titulo'].' '.$item['Data Vencimento'],
-                $asOf,
-                PayloadParsers::decimal($item['PU Venda Manha']),
-            );
-
-            if (count($records) > $this->limits->maxRecords) {
-                throw new MarketDataException('CSV do Tesouro excede o numero maximo de registros.');
+            if (++$scanned > 500_000) {
+                throw new MarketDataException('CSV excede limite de linhas examinadas.');
+            }
+            if (count($row) !== count($header)) {
+                throw new MarketDataException('CSV com colunas inconsistentes.');
+            }
+            $item = array_combine($header, $row);
+            $key = $item['Tipo Titulo'].' '.$item['Data Vencimento'];
+            $asOf = PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone);
+            // Uma linha futura nao pode esconder a observacao atual do mesmo ativo.
+            $previous = $latest[$key] ?? null;
+            if ($previous === null
+                || ($previous->asOf > $reference && $asOf <= $reference)
+                || (($previous->asOf > $reference) === ($asOf > $reference) && $asOf >= $previous->asOf)) {
+                $latest[$key] = new NormalizedRecord($key, $asOf, PayloadParsers::decimal($item['PU Venda Manha']));
+            }
+            if (count($latest) > $this->limits->maxRecords) {
+                throw new MarketDataException('CSV excede numero maximo de registros.');
             }
         }
-
-        if ($records === []) {
-            throw new MarketDataException('CSV do Tesouro sem linhas de preco.');
+        if ($latest === []) {
+            throw new MarketDataException('CSV sem registros.');
         }
-
-        return $records;
+        return array_values($latest);
     }
 }

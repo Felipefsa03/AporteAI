@@ -45,7 +45,7 @@ final class SyncMarketDataCommand extends Command
         return $failures === 0 ? self::SUCCESS : self::FAILURE;
     }
 
-    private function sync(string $key, MarketDataIngestor $ingestor, AdapterFactory $adapters, EndpointResolver $resolver): bool
+    private function sync(string $key, MarketDataIngestor $ingestor, AdapterFactory $adapters, EndpointResolver $resolver, ?array $remainingCandidates = null): bool
     {
         $source = config('market_data.sources.'.$key);
         if (! is_array($source)) {
@@ -55,8 +55,20 @@ final class SyncMarketDataCommand extends Command
             return false;
         }
 
+        if (($source['usage_allowed'] ?? false) !== true) {
+            $this->auditFailure($key, 'license_denied');
+            return false;
+        }
+
+        try {
+            app(SourceCatalog::class)->get($key);
+        } catch (MarketDataException) {
+            $this->auditFailure($key, 'license_denied');
+            return false;
+        }
+
         $now = now()->toDateTimeImmutable();
-        $candidates = $resolver->resolve($key, $source, $now);
+        $candidates = $remainingCandidates ?? $resolver->resolve($key, $source, $now);
         if ($candidates === []) {
             $this->error($key.': endpoint oficial nao configurado; nenhum dado foi inventado.');
             $this->auditFailure($key, 'endpoint_missing');
@@ -69,11 +81,13 @@ final class SyncMarketDataCommand extends Command
         $retries = max(0, (int) config('market_data.http.retries', 2));
 
         $response = null;
-        $usedUrl = null;
         foreach ($candidates as $candidateUrl) {
             try {
                 $attempt = Http::timeout($timeout)
-                    ->retry($retries, 100, null, false)
+                    ->retry($retries, 100, static fn ($exception): bool =>
+                        ! $exception instanceof \Illuminate\Http\Client\RequestException
+                        || $exception->response->status() === 429
+                        || $exception->response->serverError(), false)
                     ->withOptions(['stream' => true])
                     ->acceptJson()
                     ->get($candidateUrl);
@@ -96,7 +110,6 @@ final class SyncMarketDataCommand extends Command
             }
 
             $response = $attempt;
-            $usedUrl = $candidateUrl;
             break;
         }
 
@@ -134,10 +147,19 @@ final class SyncMarketDataCommand extends Command
             return false;
         }
 
+        if ($key === 'cvm_funds' && count($candidates) > 1) {
+            $freshness = new \App\Domain\MarketData\FreshnessPolicy();
+            $usable = array_filter($records, static fn ($record): bool =>
+                $freshness->status($record->asOf, (int) $source['max_age_seconds'], $now) === 'valid');
+            if ($usable === []) {
+                return $this->sync($key, $ingestor, $adapters, $resolver, array_slice($candidates, 1));
+            }
+        }
+
         try {
             $stats = $ingestor->ingest($key, $records, $now);
-        } catch (MarketDataException $exception) {
-            $this->error($key.': '.$exception->getMessage());
+        } catch (Throwable) {
+            $this->error($key.': ingestao recusada; transacao revertida.');
             $this->auditFailure($key, 'ingestion_refused');
 
             return false;
@@ -152,7 +174,7 @@ final class SyncMarketDataCommand extends Command
         ));
 
         // Falso sucesso: nenhuma observacao aproveitada e todas rejeitadas.
-        if ($stats['stored'] === 0 && $stats['stale'] === 0 && $stats['rejected'] > 0) {
+        if ($stats['stored'] === 0) {
             $this->auditFailure($key, 'no_usable_data');
 
             return false;

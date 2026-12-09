@@ -28,11 +28,17 @@ final class BcbFocusODataAdapter implements SourceAdapter
             throw new MarketDataException('JSON invalido no OData de Expectativas do BCB.');
         }
 
+        if (isset($document['@odata.nextLink']) || isset($document['odata.nextLink'])) {
+            throw new MarketDataException('Focus paginado: resposta incompleta recusada.');
+        }
         $rows = $document['value'] ?? null;
         if (! is_array($rows) || ! array_is_list($rows)) {
             throw new MarketDataException('OData de Expectativas nao trouxe value[].');
         }
 
+        if (count($rows) >= 5000) {
+            throw new MarketDataException('Focus atingiu limite: completude nao comprovada.');
+        }
         $records = [];
         foreach ($rows as $row) {
             if (! is_array($row) || ($row['Indicador'] ?? null) !== 'Selic') {
