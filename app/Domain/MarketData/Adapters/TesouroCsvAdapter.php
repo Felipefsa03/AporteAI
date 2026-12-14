@@ -48,13 +48,17 @@ final class TesouroCsvAdapter implements SourceAdapter
             }
             $item = array_combine($header, $row);
             $key = $item['Tipo Titulo'].' '.$item['Data Vencimento'];
-            $asOf = PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone);
-            // Uma linha futura nao pode esconder a observacao atual do mesmo ativo.
+            try {
+                $asOf = PayloadParsers::date($item['Data Base'], 'd/m/Y', $this->timezone);
+                $price = PayloadParsers::decimal($item['PU Venda Manha']);
+            } catch (MarketDataException) {
+                continue;
+            }
             $previous = $latest[$key] ?? null;
             if ($previous === null
                 || ($previous->asOf > $reference && $asOf <= $reference)
                 || (($previous->asOf > $reference) === ($asOf > $reference) && $asOf >= $previous->asOf)) {
-                $latest[$key] = new NormalizedRecord($key, $asOf, PayloadParsers::decimal($item['PU Venda Manha']));
+                $latest[$key] = new NormalizedRecord($key, $asOf, $price);
             }
             if (count($latest) > $this->limits->maxRecords) {
                 throw new MarketDataException('CSV excede numero maximo de registros.');
