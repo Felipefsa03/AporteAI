@@ -44,6 +44,12 @@
         .tag { display: inline-block; margin-top: 8px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; color: var(--muted); }
         footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
         @media (max-width: 640px) { .bubble { max-width: 100%; } }
+    
+        @keyframes fadeInUp { from { opacity:0; transform: translateY(12px);} to { opacity:1; transform: translateY(0);} }
+        .hero, .demo, .features { animation: fadeInUp .6s ease-out both; }
+        .btn { transition: transform .15s ease, box-shadow .15s ease; }
+        .btn:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,211,106,.25); }
+
     </style>
 </head>
 <body>
@@ -57,7 +63,7 @@
         <p class="lead">Mais tempo para viver. Mais inteligência para investir.</p>
         <p>O mercado financeiro não precisa ocupar o seu dia inteiro. Tenha informações, análises e ferramentas para entender melhor seus investimentos, diretamente no WhatsApp.</p>
         <div class="cta">
-            <a class="btn primary" href="#demonstracao">Conheça o AporteAI</a>
+            <a class="btn primary" href="https://w.app/qfyenx" target="_blank" rel="noopener">Conheça o AporteAI</a>
             <a class="btn" href="#demonstracao">AporteAI Assistant</a>
         </div>
     </section>
