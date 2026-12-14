@@ -139,13 +139,17 @@ final class CvmInfDiarioZipAdapter implements SourceAdapter
             }
             $item = array_combine($header, $row);
             $key =  $item['CNPJ_FUNDO_CLASSE'].(($item['ID_SUBCLASSE'] ?? '') === '' ? '' : '-'.$item['ID_SUBCLASSE']);
-            $asOf = PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone);
-            // Uma linha futura nao pode esconder a observacao atual do mesmo ativo.
+            try {
+                $asOf = PayloadParsers::date($item['DT_COMPTC'], 'Y-m-d', $this->timezone);
+                $price = PayloadParsers::decimal($item['VL_QUOTA']);
+            } catch (MarketDataException) {
+                continue;
+            }
             $previous = $latest[$key] ?? null;
             if ($previous === null
                 || ($previous->asOf > $reference && $asOf <= $reference)
                 || (($previous->asOf > $reference) === ($asOf > $reference) && $asOf >= $previous->asOf)) {
-                $latest[$key] = new NormalizedRecord($key, $asOf, PayloadParsers::decimal($item['VL_QUOTA']));
+                $latest[$key] = new NormalizedRecord($key, $asOf, $price);
             }
             if (count($latest) > $this->limits->maxRecords) {
                 throw new MarketDataException('CSV excede numero maximo de registros.');
