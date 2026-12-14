@@ -3,6 +3,12 @@
 **Classificação:** complementar (tira-dúvidas, educação financeira, simulador).  
 **Status:** arquitetura inicial — sem implementação de comportamento.
 
+## 0. Metodologia do produto principal (obrigatória)
+
+A skill complementar não substitui nem contorna o produto principal. Toda intenção de aporte passa pela Fase 1 obrigatória (suitability, termos, objetivos). A Fase 2 só ocorre com estrutura autorizada, contrato válido, perfil compatível, dados de mercado atualizados e validação de compliance. Caso contrário: no_recommendation, atualização de perfil ou revisão humana — nunca recomendação de instrumento específico.
+
+O resultado é PROPOSTA; a carteira REALIZADA só muda com operação confirmada pelo investidor. Recomendação personalizada permanece desligada até os gates C01–C04 aprovados.
+
 ## 1. Objetivo
 
 A skill é um conjunto de capacidades complementares dentro do mesmo produto (mesmo número de WhatsApp e mesma assinatura), condicionadas ao enquadramento regulatório aplicável. Ela não altera o núcleo do assistente de investimentos nem habilita recomendação personalizada.

@@ -135,4 +135,29 @@ final class MarketDataAdaptersTest extends TestCase
 
         return $contents;
     }
+
+    public function testTesouroSkipsRowsWithInvalidPrice(): void
+    {
+        $csv = "Tipo Titulo;Data Vencimento;Data Base;PU Venda Manha\n"
+            ."Tesouro Selic;01/03/2031;17/11/2026;20212,35\n"
+            ."Tesouro IPCA+;15/05/2035;17/11/2026;0,00\n";
+        $adapter = new TesouroCsvAdapter('America/Sao_Paulo', $this->limits);
+        $records = $adapter->decode($csv);
+
+        self::assertCount(1, $records);
+        self::assertSame('Tesouro Selic 01/03/2031', $records[0]->symbol);
+    }
+
+    public function testCvmSkipsRowsWithInvalidQuota(): void
+    {
+        $csv = "TP_FUNDO_CLASSE;CNPJ_FUNDO_CLASSE;ID_SUBCLASSE;DT_COMPTC;VL_QUOTA\n"
+            ."CLASSES - FIF;00.017.024/0001-53;;2026-11-03;45.36\n"
+            ."CLASSES - FIF;00.017.024/0001-53;;2026-11-04;0.00\n";
+        $payload = $this->zip([$csv]);
+        $adapter = new CvmInfDiarioZipAdapter('America/Sao_Paulo', $this->limits);
+        $records = $adapter->decode($payload);
+
+        self::assertCount(1, $records);
+        self::assertSame('00.017.024/0001-53', $records[0]->symbol);
+    }
 }
